@@ -6,8 +6,13 @@ on:
   workflow_dispatch:
 
 jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "runner ok"; uname -a
+
   build-ipa:
-    runs-on: macos-15-intel
+    runs-on: macos-13
     timeout-minutes: 60
     permissions:
       contents: write
