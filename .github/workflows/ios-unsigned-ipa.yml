@@ -9,7 +9,7 @@ on:
 
 concurrency:
   group: ios-ipa
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   probe:
@@ -37,7 +37,8 @@ jobs:
           } > probe.txt
           git config user.name "ci-bot"
           git config user.email "ci@users.noreply.github.com"
-          git add probe.txt
+          git add probe.txt || exit 0
+          git diff --cached --quiet && exit 0
           git commit -m "ci: 探针结果"
           git push
 
