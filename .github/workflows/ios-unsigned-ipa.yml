@@ -4,9 +4,16 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+  schedule:
+    - cron: '*/20 * * * *'
+
+concurrency:
+  group: ios-ipa
+  cancel-in-progress: false
 
 jobs:
   probe:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -22,8 +29,6 @@ jobs:
             echo "# 探针 $(date -u)"
             echo ""
             echo "runner: $(uname -m)"
-            echo "--- 不跟随重定向 ---"
-            curl -sI --max-time 30 "$SOURCE_URL" | head -12
             echo "--- 跟随重定向下载 ---"
             out=$(curl -fsSL --retry 2 --max-time 180 -o /tmp/source.zip -w '%{http_code} %{size_download} %{time_total} %{url_effective}' "$SOURCE_URL" 2>&1)
             echo "result: $out"
@@ -37,8 +42,8 @@ jobs:
           git push
 
   build-ipa:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-13
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: macos-15-intel
     timeout-minutes: 60
     permissions:
       contents: write
