@@ -69,8 +69,16 @@ workflows:
           echo "xcodebuild rc=$RC"
           grep -nE "error:|does not contain a scheme|BUILD FAILED|The following build commands failed" /tmp/xcodebuild.log | head -40
           cp /tmp/xcodebuild.log "$CM_BUILD_DIR/xcodebuild.log" 2>/dev/null
-          /tmp/ghupload.sh /tmp/xcodebuild.log || true
-          if [ $RC -ne 0 ]; then tail -60 /tmp/xcodebuild.log; exit $RC; fi
+          if [ $RC -ne 0 ]; then
+            cd "$CM_BUILD_DIR"
+            git config user.email ci@local; git config user.name ci
+            git checkout -B artifacts >/dev/null 2>&1
+            git add -f xcodebuild.log
+            git commit -q -m "ci: xcodebuild log" || true
+            git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GH_REPO}.git" artifacts 2>&1 | tail -5
+            tail -60 /tmp/xcodebuild.log
+            exit $RC
+          fi
           test -d build/Build/Products/Release-iphoneos/App.app
       - name: 打未签名 IPA
         script: |
@@ -85,6 +93,12 @@ workflows:
           zip -qry "$IPA" Payload
           cp "$IPA" "$CM_BUILD_DIR/"
           ls -lh "$CM_BUILD_DIR/$IPA"
+          cd "$CM_BUILD_DIR"
+          git config user.email ci@local; git config user.name ci
+          git checkout -B artifacts >/dev/null 2>&1
+          git add -f "$IPA"
+          git commit -q -m "ci: unsigned ipa ${APP_VERSION}" || true
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GH_REPO}.git" artifacts 2>&1 | tail -5
       - name: 上传 IPA 到 GitHub Release
         script: |
           set -eo pipefail
