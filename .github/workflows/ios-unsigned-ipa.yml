@@ -22,15 +22,18 @@ jobs:
             echo "# 探针 $(date -u)"
             echo ""
             echo "runner: $(uname -m)"
-            code=$(curl -s -o /tmp/source.zip -w '%{http_code} %{size_download} %{time_total}' --max-time 90 "$SOURCE_URL")
-            echo "curl: $code"
+            echo "--- 不跟随重定向 ---"
+            curl -sI --max-time 30 "$SOURCE_URL" | head -12
+            echo "--- 跟随重定向下载 ---"
+            out=$(curl -fsSL --retry 2 --max-time 180 -o /tmp/source.zip -w '%{http_code} %{size_download} %{time_total} %{url_effective}' "$SOURCE_URL" 2>&1)
+            echo "result: $out"
             ls -l /tmp/source.zip
             unzip -l /tmp/source.zip | tail -3
           } > probe.txt
           git config user.name "ci-bot"
           git config user.email "ci@users.noreply.github.com"
           git add probe.txt
-          git commit -m "ci: 探针结果 [skip ci]"
+          git commit -m "ci: 探针结果"
           git push
 
   build-ipa:
@@ -91,5 +94,5 @@ jobs:
           git config user.name "ci-bot"
           git config user.email "ci@users.noreply.github.com"
           git add ci-diag.md
-          git commit -m "ci: 诊断日志 [skip ci]" || exit 0
+          git commit -m "ci: 诊断日志" || exit 0
           git push
