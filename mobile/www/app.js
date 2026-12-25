@@ -185,12 +185,13 @@
   }
 
   async function resolvePlayUrl(song) {
+    // 在线播放一律用歌曲原始地址直连：后台能播就说明音源可达，绕服务器反而多一层风险
     if (engine && engine.kind === 'native') {
       const rec = S.nativeDl && S.nativeDl.get(song.id);
-      return rec ? rec.uri : mediaUrl(song, false);
+      return rec ? rec.uri : (song.url || '');
     }
     const rec = await idbGet(song.id);
-    return rec ? offlineUrl(song.id, rec.blob) : mediaUrl(song, false);
+    return rec ? offlineUrl(song.id, rec.blob) : (song.url || '');
   }
 
   async function withPlayUrls(list) {
@@ -236,6 +237,8 @@
   let lastErrMsg = '';
   let lastErrAt = 0;
   function onEngineError(msg) {
+    // 播放器切歌/stop 时会出现 -38 这类无效状态报错，实际还在正常播放，静默
+    if (/code=-?38\b/.test(String(msg))) return;
     const now = Date.now();
     // 连播失败时内核会反复抛错，同一条 4 秒内只提示一次
     if (msg !== lastErrMsg || now - lastErrAt > 4000) {
@@ -567,7 +570,6 @@
 
   /* 音频统一走服务器代理：外链防盗链/CORS、URL 里有中文空格导致播放器报错，都能绕过去 */
   function mediaUrl(song, download) {
-    if (mediaOk === false) return (song && song.url) || '';
     if (!song || !song.id || !S.api) return (song && song.url) || '';
     let u = S.api + (S.api.indexOf('?') >= 0 ? '&' : '?') + 'action=media&id=' + encodeURIComponent(song.id);
     if (download) u += '&dl=1';
@@ -575,9 +577,22 @@
     return u;
   }
 
+  async function fetchAudio(song) {
+    let res = null;
+    try { res = await fetch(mediaUrl(song, true), { mode: 'cors' }); } catch (e) { res = null; }
+    if (!res || !res.ok) {
+      // 服务器代理拉不动（如外链对服务器不可达）就退回直连原地址
+      const direct = song.url || '';
+      if (direct) {
+        try { res = await fetch(direct, { mode: 'cors' }); } catch (e) { res = null; }
+      }
+    }
+    if (!res || !res.ok) throw new Error(res ? ('HTTP ' + res.status) : '网络不可用');
+    return res;
+  }
+
   async function webDownload(song) {
-    const res = await fetch(mediaUrl(song, true), { mode: 'cors' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const res = await fetchAudio(song);
     const blob = await res.blob();
     if (blob.size < 1024) throw new Error('文件异常');
     // 歌词一并落盘，离线也能显示（本地旧记录里有就沿用）
@@ -595,8 +610,7 @@
   async function nativeDownload(song) {
     const Filesystem = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Filesystem;
     if (!Filesystem) throw new Error('缺少文件系统插件，请先 npm install 并 npx cap sync');
-    const res = await fetch(mediaUrl(song, true), { mode: 'cors' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const res = await fetchAudio(song);
     const blob = await res.blob();
     if (blob.size < 1024) throw new Error('文件异常');
     let lyric = song.lyric || '';
@@ -702,23 +716,7 @@
     });
   }
 
-  /* 服务器是否已更新到带 media 代理的 api.php；没更新就退回直连音频地址，避免整站播放失败 */
-  let mediaOk = null;
-  async function probeMedia() {
-    if (mediaOk !== null || !S.api) return mediaOk;
-    try {
-      const res = await fetch(apiPath('media') + '&id=0');
-      const txt = await res.text();
-      let j = null;
-      try { j = JSON.parse(txt); } catch (e) { j = null; }
-      // 新版 api.php 对 id=0 会回 400「缺少歌曲 ID」；旧版是 404「未知接口」
-      mediaOk = !!(j && /缺少歌曲/.test(String(j.msg || '')));
-    } catch (e) { mediaOk = false; }
-    return mediaOk;
-  }
-
   async function bootstrap() {
-    await probeMedia();
     const d = await api('bootstrap');
     S.site = d.site || S.site;
     if (d.user) { S.user = d.user; localStorage.setItem(K.user, JSON.stringify(d.user)); }

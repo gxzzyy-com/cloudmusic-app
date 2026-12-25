@@ -154,6 +154,8 @@ class BackgroundAudioService : Service() {
 
         releasePlayer()
         val mp = MediaPlayer()
+        // 先挂上指针：切歌/释放时旧播放器回调的 error 才能被识别为过期事件
+        player = mp
         mp.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -180,15 +182,22 @@ class BackgroundAudioService : Service() {
             }
             mp.setOnCompletionListener { onComplete() }
             mp.setOnErrorListener { _, what, extra ->
-                emit("playbackError", JSONObject().put("message", "播放失败 code=$what/$extra"))
-                updateNotification()
-                emitState()
-                true
+                // 已经被替换/释放的旧播放器，或 -38（无效状态，多在切歌、stop、seek 过程中出现）一律静默
+                if (player !== mp || what == -38) {
+                    android.util.Log.w("CloudMusic", "忽略过期播放错误 what=$what extra=$extra")
+                    true
+                } else {
+                    emit("playbackError", JSONObject().put("message", "播放失败 code=$what/$extra"))
+                    updateNotification()
+                    emitState()
+                    true
+                }
             }
             mp.prepareAsync()
-            player = mp
         } catch (e: Exception) {
-            emit("playbackError", JSONObject().put("message", e.message ?: "无法播放该音频"))
+            if (player === mp) {
+                emit("playbackError", JSONObject().put("message", e.message ?: "无法播放该音频"))
+            }
             return
         }
 

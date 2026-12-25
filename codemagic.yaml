@@ -2,45 +2,77 @@ workflows:
   ios-unsigned:
     name: iOS 未签名 IPA
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 90
     environment:
-      node: latest
+      node: 20
       xcode: latest
       cocoapods: default
       vars:
-        APP_VERSION: "1.4.1"
+        APP_VERSION: "1.4.3"
+        GH_REPO: "gxzzyy-com/cloudmusic-app"
     scripts:
       - name: 环境诊断
         script: |
           set +e
           { echo "node $(node -v)"; echo "npm $(npm -v)"; echo "xcode $(xcodebuild -version | head -1)";
-            echo "pod $(pod --version)"; echo "ruby $(ruby -v)"; } | tee "$CM_BUILD_DIR/diag.txt"
+            echo "pod $(pod --version)"; echo "macOS $(sw_vers -productVersion)"; } | tee "$CM_BUILD_DIR/diag.txt"
       - name: 安装 npm 依赖
         script: |
-          set -e
+          set -eo pipefail
           cd mobile
-          rm -f package-lock.json.ci
-          npm install --no-audit --no-fund 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
-      - name: 同步 Capacitor iOS 工程
+          npm install --no-audit --no-fund 2>&1 | tail -20
+      - name: 同步网页到 iOS 工程
         script: |
-          set -e
+          set -eo pipefail
           cd mobile
-          npx cap sync ios 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
-      - name: 安装 Pods
+          npx cap copy ios 2>&1 | tail -10
+      - name: 安装 CocoaPods 依赖
         script: |
-          set -e
+          set -eo pipefail
           cd mobile/ios/App
-          pod install --repo-update 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
-      - name: 编译不签名并打 IPA
+          pod install 2>&1 | tail -25
+      - name: 编译不签名
         script: |
-          set -e
+          set -eo pipefail
           cd mobile/ios/App
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -80 | tee -a "$CM_BUILD_DIR/diag.txt"
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" -allowProvisioningUpdates NO \
+            build 2>&1 | tail -60
+      - name: 打未签名 IPA
+        script: |
+          set -eo pipefail
+          cd mobile/ios/App
+          APP_PATH="build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist" || true
           rm -rf Payload && mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/App.app Payload/
-          zip -qry "$CM_BUILD_DIR/cloudmusic-${APP_VERSION}-unsigned.ipa" Payload
+          cp -R "$APP_PATH" Payload/
+          rm -rf Payload/App.app/_CodeSignature
+          IPA="cloudmusic-${APP_VERSION}-unsigned.ipa"
+          zip -qry "$IPA" Payload
+          cp "$IPA" "$CM_BUILD_DIR/"
+          ls -lh "$CM_BUILD_DIR/$IPA"
+      - name: 上传到 GitHub Release
+        script: |
+          set -eo pipefail
+          IPA="$CM_BUILD_DIR/cloudmusic-${APP_VERSION}-unsigned.ipa"
+          if [ -z "$GITHUB_TOKEN" ]; then echo "缺少 GITHUB_TOKEN，跳过上传"; exit 0; fi
+          TAG="ipa-${APP_VERSION}"
+          AUTH="Authorization: Bearer $GITHUB_TOKEN"
+          API="https://api.github.com/repos/$GH_REPO/releases"
+          RESP=$(curl -s -H "$AUTH" -H "Accept: application/vnd.github+json" "$API/tags/$TAG")
+          RID=$(printf '%s' "$RESP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+          if [ -z "$RID" ]; then
+            RESP=$(curl -s -X POST -H "$AUTH" -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
+              -d "{\"tag_name\":\"$TAG\",\"name\":\"iOS unsigned IPA $APP_VERSION\",\"body\":\"unsigned ipa built by Codemagic\"}" "$API")
+            RID=$(printf '%s' "$RESP" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null || true)
+          fi
+          echo "release id = $RID"
+          test -n "$RID"
+          curl -s -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
+            --data-binary "@$IPA" "$API/$RID/assets?name=$(basename "$IPA")" | head -c 500
     artifacts:
       - $CM_BUILD_DIR/*.ipa
       - $CM_BUILD_DIR/diag.txt
