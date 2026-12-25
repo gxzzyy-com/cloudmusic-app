@@ -1,6 +1,22 @@
-# 探针 Fri Dec 25 13:51:25 UTC 2026
+# 探针 Fri Dec 25 13:52:24 UTC 2026
 
 runner: x86_64
-curl: 302 2 1.068244
--rw-r--r-- 1 runner runner 2 Dec 25 13:51 /tmp/source.zip
-Archive:  /tmp/source.zip
+--- 不跟随重定向 ---
+HTTP/2 404 
+server: volc-dcdn
+date: Fri, 25 Dec 2026 13:52:24 GMT
+x-tt-logid: 202612252152244AFFA767DE9AE509EC55
+server-timing: inner; dur=11, cdn-cache;desc=MISS, origin;dur=247, edge;dur=0, tt_agw; dur=0
+strict-transport-security: max-age=31536000; includeSubDomains
+x-tt-trace-host: 01b544b9aa7ce792723c7ebe96c84722576588d25c8fcd3e23792292097d0f6d317666db638fa381a4054196d0dd2e04d3a0b4031fd67e2b2f3f0b4711d8cdff452a5d083d1c3e87674932919581e215d29c26ece94df0fea305ec39dbf0be6b59
+x-tt-trace-tag: id=5
+x-tt-trace-id: 00-2612252152244AFFA767DE9AE509EC55-3CD3366447BED3AF-00
+x-tt-timestamp: 1798206744.920
+via: n098-096-213-027.oversea-US-MIO2.Creative
+x-request-ip: 4.239.9.135
+--- 跟随重定向下载 ---
+result: 200 5089637 14.090472 https://p6-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/0d7387a7a873423095b20c586ea18877.zip?lk3s=8e244e95&rcl=2026122520543672E6A470217DED3B0C4B&rrcfp=cb23d0ed&x-expires=1798808274&x-signature=i6X1yR1M64EbeRPzUM50LUSIK08%3D
+-rw-r--r-- 1 runner runner 5089637 Dec 25 13:52 /tmp/source.zip
+     2167  2026-12-25 20:49   .github/workflows/ios-unsigned-ipa.yml
+---------                     -------
+  5955937                     147 files
