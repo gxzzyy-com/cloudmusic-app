@@ -10,26 +10,37 @@ workflows:
       vars:
         APP_VERSION: "1.4.1"
     scripts:
-      - name: 安装依赖并同步
+      - name: 环境诊断
+        script: |
+          set +e
+          { echo "node $(node -v)"; echo "npm $(npm -v)"; echo "xcode $(xcodebuild -version | head -1)";
+            echo "pod $(pod --version)"; echo "ruby $(ruby -v)"; } | tee "$CM_BUILD_DIR/diag.txt"
+      - name: 安装 npm 依赖
         script: |
           set -e
           cd mobile
-          npm ci --no-audit --no-fund
-          npx cap sync ios
+          rm -f package-lock.json.ci
+          npm install --no-audit --no-fund 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
+      - name: 同步 Capacitor iOS 工程
+        script: |
+          set -e
+          cd mobile
+          npx cap sync ios 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
       - name: 安装 Pods
         script: |
           set -e
           cd mobile/ios/App
-          pod install --repo-update
+          pod install --repo-update 2>&1 | tee -a "$CM_BUILD_DIR/diag.txt"
       - name: 编译不签名并打 IPA
         script: |
           set -e
           cd mobile/ios/App
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build 2>&1 | tail -80 | tee -a "$CM_BUILD_DIR/diag.txt"
           rm -rf Payload && mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/App.app Payload/
           zip -qry "$CM_BUILD_DIR/cloudmusic-${APP_VERSION}-unsigned.ipa" Payload
     artifacts:
       - $CM_BUILD_DIR/*.ipa
+      - $CM_BUILD_DIR/diag.txt
