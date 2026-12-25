@@ -1,9 +1,9 @@
-# 探针 Fri Dec 25 13:56:56 UTC 2026
+# 探针 Fri Dec 25 13:59:32 UTC 2026
 
 runner: x86_64
 --- 跟随重定向下载 ---
-result: 200 5089637 4.191717 https://p6-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/0d7387a7a873423095b20c586ea18877.zip?lk3s=8e244e95&rcl=2026122520543672E6A470217DED3B0C4B&rrcfp=cb23d0ed&x-expires=1798808274&x-signature=i6X1yR1M64EbeRPzUM50LUSIK08%3D
--rw-r--r-- 1 runner runner 5089637 Dec 25 13:57 /tmp/source.zip
+result: 200 5089637 3.728034 https://p6-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/0d7387a7a873423095b20c586ea18877.zip?lk3s=8e244e95&rcl=2026122520543672E6A470217DED3B0C4B&rrcfp=cb23d0ed&x-expires=1798808274&x-signature=i6X1yR1M64EbeRPzUM50LUSIK08%3D
+-rw-r--r-- 1 runner runner 5089637 Dec 25 13:59 /tmp/source.zip
      2167  2026-12-25 20:49   .github/workflows/ios-unsigned-ipa.yml
 ---------                     -------
   5955937                     147 files
