@@ -7,10 +7,6 @@ on:
   schedule:
     - cron: '*/20 * * * *'
 
-concurrency:
-  group: ios-ipa
-  cancel-in-progress: true
-
 jobs:
   probe:
     if: github.event_name == 'push'
