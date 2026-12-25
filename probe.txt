@@ -1,22 +1,9 @@
-# 探针 Fri Dec 25 13:56:04 UTC 2026
+# 探针 Fri Dec 25 13:56:56 UTC 2026
 
 runner: x86_64
---- 不跟随重定向 ---
-HTTP/2 404 
-server: Tengine
-date: Fri, 25 Dec 2026 13:56:04 GMT
-x-tt-logid: 202612252156041BB86447A2AF460C7CB8
-server-timing: inner; dur=11,tt_agw; dur=1
-strict-transport-security: max-age=31536000; includeSubDomains
-x-tt-trace-host: 014472111b3dadf4d17720d321e7b52c752baa73094ccddf9bfd6dc614631712b89855c41267df7f4377b6da5c73d32eb84793080404db66a73744366a1d50e6f5b96928181bb761c858f2f3379852c4099977e1e150ee6fe7bc894b13ffaff538
-x-tt-trace-tag: id=03;cdn-cache=miss;type=dyn
-x-tt-trace-id: 00-2612252156041BB86447A2AF460C7CB8-5DA3DC8022378AF6-00
-x-tt-timestamp: 1798206964.810
-x-alicdn-da-ups-status: endOs,0,404
-via: ens-cache47.l2eo166-18[110,0], ens-cache9.l2us3[312,0], ens-cache12.us37[313,0]
 --- 跟随重定向下载 ---
-result: 200 5089637 3.395220 https://p6-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/0d7387a7a873423095b20c586ea18877.zip?lk3s=8e244e95&rcl=2026122520543672E6A470217DED3B0C4B&rrcfp=cb23d0ed&x-expires=1798808274&x-signature=i6X1yR1M64EbeRPzUM50LUSIK08%3D
--rw-r--r-- 1 runner runner 5089637 Dec 25 13:56 /tmp/source.zip
+result: 200 5089637 4.191717 https://p6-flow-sign.byteimg.com/tos-cn-i-ik7evvg4ik/rc/pc/super_tool/0d7387a7a873423095b20c586ea18877.zip?lk3s=8e244e95&rcl=2026122520543672E6A470217DED3B0C4B&rrcfp=cb23d0ed&x-expires=1798808274&x-signature=i6X1yR1M64EbeRPzUM50LUSIK08%3D
+-rw-r--r-- 1 runner runner 5089637 Dec 25 13:57 /tmp/source.zip
      2167  2026-12-25 20:49   .github/workflows/ios-unsigned-ipa.yml
 ---------                     -------
   5955937                     147 files
