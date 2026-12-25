@@ -88,9 +88,9 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc public func setQueue(_ call: CAPPluginCall) {
         queue = (call.getArray("songs") as? [[String: Any]]) ?? []
         repeatMode = call.getString("repeatMode") ?? "list"
-        shuffle = call.getBoolean("shuffle") ?? false
+        shuffle = call.getBool("shuffle") ?? false
         let start = call.getInt("index") ?? 0
-        let autoplay = call.getBoolean("autoplay") ?? true
+        let autoplay = call.getBool("autoplay") ?? true
         prepare(index: start, autoplay: autoplay)
         call.resolve()
     }
@@ -135,7 +135,7 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc public func setShuffle(_ call: CAPPluginCall) {
-        shuffle = call.getBoolean("enabled") ?? false
+        shuffle = call.getBool("enabled") ?? false
         call.resolve()
     }
 
