@@ -1,0 +1,16 @@
+{
+  "appId": "com.yourname.cloudmusic",
+  "appName": "云端音乐",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "ios": {
+    "contentInset": "always",
+    "allowsLinkPreview": false
+  }
+}
