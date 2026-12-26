@@ -5,6 +5,189 @@ import MediaPlayer
 import UIKit
 
 /**
+ * 边下边播的取流器：第三方网盘（opendrive）跳转后的地址没有 .mp3 后缀，
+ * Content-Type 还是 application/octet-stream，AVPlayer 直接播会报 -11828 CannotOpen。
+ * 这里由 App 自己带 Range 去取字节，并明确告诉 AVPlayer：这是 mp3、支持 Range、总长度多少。
+ * 好处是首播不用等整首下载完，边下边放；缓存文件仍然交给插件层管理。
+ */
+final class StreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
+
+    static let scheme = "cmstream"
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+    private final class Job {
+        let request: AVAssetResourceLoadingRequest
+        var remaining: Int64
+        var skip: Int64 = 0
+        var started = false
+        var task: URLSessionDataTask?
+        init(request: AVAssetResourceLoadingRequest, remaining: Int64) {
+            self.request = request
+            self.remaining = remaining
+        }
+    }
+
+    let queue: OperationQueue
+    private let remote: URL
+    private var session: URLSession!
+    private var total: Int64 = 0
+    private var lengthWaiters: [() -> Void] = []
+    private var probing = false
+    private var jobs: [Int: Job] = [:]
+
+    init(remote: URL) {
+        self.remote = remote
+        let q = OperationQueue()
+        q.name = "cm.stream"
+        q.maxConcurrentOperationCount = 1
+        self.queue = q
+        super.init()
+        let cfg = URLSessionConfiguration.default
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.timeoutIntervalForRequest = 30
+        self.session = URLSession(configuration: cfg, delegate: self, delegateQueue: q)
+    }
+
+    func cancelAll() {
+        for (id, job) in jobs {
+            job.task?.cancel()
+            if !job.request.isFinished && !job.request.isCancelled {
+                job.request.finishLoading(with: NSError(domain: "BackgroundAudio", code: -1))
+            }
+            jobs[id] = nil
+        }
+    }
+
+    /* ---------------- AVAssetResourceLoader ---------------- */
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        serve(loadingRequest)
+        return true
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        didCancel loadingRequest: AVAssetResourceLoadingRequest) {
+        for (id, job) in jobs where job.request === loadingRequest {
+            job.task?.cancel()
+            jobs[id] = nil
+        }
+    }
+
+    /* ---------------- 内部实现 ---------------- */
+
+    private func serve(_ request: AVAssetResourceLoadingRequest) {
+        ensureLength { [weak self] in
+            guard let self = self else { return }
+            if let info = request.contentInformationRequest {
+                info.contentType = "public.mp3"
+                info.contentLength = self.total
+                info.isByteRangeAccessSupported = true
+            }
+            guard let dr = request.dataRequest, self.total > 0,
+                  !request.isFinished, !request.isCancelled else {
+                if !request.isFinished && !request.isCancelled { request.finishLoading() }
+                return
+            }
+            self.fetch(request, dr)
+        }
+    }
+
+    /// 先探一次总长度（Range 0-1 看 Content-Range），结果复用给后续所有请求
+    private func ensureLength(_ done: @escaping () -> Void) {
+        if total > 0 {
+            done()
+            return
+        }
+        lengthWaiters.append(done)
+        guard !probing else { return }
+        probing = true
+
+        var req = URLRequest(url: remote)
+        req.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        session.dataTask(with: req) { [weak self] _, resp, err in
+            guard let self = self else { return }
+            if let http = resp as? HTTPURLResponse {
+                if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+                   let slash = cr.lastIndex(of: "/") {
+                    let tail = String(cr[cr.index(after: slash)...]).trimmingCharacters(in: .whitespaces)
+                    self.total = Int64(tail) ?? 0
+                }
+                if self.total <= 0 && http.statusCode == 200 {
+                    self.total = http.expectedContentLength
+                }
+            }
+            if self.total <= 0 {
+                print("[BackgroundAudio] 取不到音频长度：" + (err?.localizedDescription ?? "-"))
+            }
+            self.probing = false
+            let waiters = self.lengthWaiters
+            self.lengthWaiters = []
+            for w in waiters { w() }
+        }.resume()
+    }
+
+    private func fetch(_ request: AVAssetResourceLoadingRequest, _ dr: AVAssetResourceLoadingDataRequest) {
+        let start = dr.requestedOffset
+        var req = URLRequest(url: remote)
+        req.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
+        req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+
+        let want = Int64(dr.requestedLength)
+        let job = Job(request: request, remaining: want > 0 && want < 40_000_000 ? want : Int64.max)
+        let task = session.dataTask(with: req)
+        job.task = task
+        jobs[task.taskIdentifier] = job
+        task.resume()
+    }
+
+    /* ---------------- URLSessionDataDelegate ---------------- */
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let job = jobs[dataTask.taskIdentifier] else { return }
+        if !job.started {
+            job.started = true
+            // 服务器忽略 Range 直接整段返回时，要把开头多余的字节跳掉
+            if let http = dataTask.response as? HTTPURLResponse, http.statusCode == 200 {
+                job.skip = job.request.dataRequest?.requestedOffset ?? 0
+            }
+        }
+        var chunk = data
+        if job.skip > 0 {
+            if Int64(chunk.count) <= job.skip {
+                job.skip -= Int64(chunk.count)
+                return
+            }
+            chunk = chunk.subdata(in: Int(job.skip)..<chunk.count)
+            job.skip = 0
+        }
+        if job.remaining != Int64.max {
+            if Int64(chunk.count) > job.remaining { chunk = chunk.prefix(Int(job.remaining)) }
+            job.remaining -= Int64(chunk.count)
+        }
+        if chunk.isEmpty { return }
+        job.request.dataRequest?.respond(with: chunk)
+        if job.remaining == 0, !job.request.isFinished {
+            jobs[dataTask.taskIdentifier] = nil
+            dataTask.cancel()
+            job.request.finishLoading()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let job = jobs[task.taskIdentifier] else { return }
+        jobs[task.taskIdentifier] = nil
+        if job.request.isFinished || job.request.isCancelled { return }
+        if let e = error {
+            job.request.finishLoading(with: e)
+        } else {
+            job.request.finishLoading()
+        }
+    }
+}
+
+/**
  * BackgroundAudio：iOS 侧用 AVPlayer 播放，音频会话设成 playback，
  * 配合 Info.plist 的 UIBackgroundModes=audio，锁屏/切后台都能继续放。
  * 同时把曲目信息写进"正在播放"，锁屏、耳机线控、车机都能控制。
@@ -53,6 +236,7 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var currentId = 0
     private var buffering = false
     private var bufferTask: URLSessionDownloadTask?
+    private var streamLoader: StreamResourceLoader?
 
     override public func load() {
         activateSession()
@@ -316,7 +500,22 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private func openPlayer(url: URL, item: [String: Any], autoplay: Bool) {
         teardownPlayer()
-        let asset = AVURLAsset(url: url)
+
+        let asset: AVURLAsset
+        if url.isFileURL {
+            streamLoader = nil
+            asset = AVURLAsset(url: url)
+        } else {
+            // 远端流：换成自定义 scheme，交给 StreamResourceLoader 边下边播
+            var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            comps?.scheme = StreamResourceLoader.scheme
+            let loader = StreamResourceLoader(remote: url)
+            let streaming = AVURLAsset(url: comps?.url ?? url)
+            streaming.resourceLoader.setDelegate(loader, queue: loader.queue)
+            streamLoader = loader
+            asset = streaming
+        }
+
         let playerItem = AVPlayerItem(asset: asset)
         let newPlayer = AVPlayer(playerItem: playerItem)
         newPlayer.automaticallyWaitsToMinimizeStalling = true
@@ -406,6 +605,8 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private func teardownPlayer() {
         itemStatusObs?.invalidate()
         itemStatusObs = nil
+        streamLoader?.cancelAll()
+        streamLoader = nil
         if let obs = timeObserver, let p = player {
             p.removeTimeObserver(obs)
         }
