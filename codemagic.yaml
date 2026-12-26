@@ -9,39 +9,13 @@ workflows:
       cocoapods: default
       vars:
         APP_VERSION: "1.4.3"
-        GH_REPO: "gxzzyy-com/cloudmusic-app"
+        BIN: "cmipa143"
     scripts:
       - name: 环境诊断
         script: |
           set +e
           { echo "node $(node -v)"; echo "npm $(npm -v)"; echo "xcode $(xcodebuild -version | head -1)";
             echo "pod $(pod --version)"; echo "macOS $(sw_vers -productVersion)"; } | tee "$CM_BUILD_DIR/diag.txt"
-      - name: 准备 Release 上传脚本
-        script: |
-          cat > /tmp/ghupload.sh <<'EOS'
-          #!/bin/bash
-          # 用法: ghupload.sh <文件>  —— 上传到 GitHub Release（同 tag 已存在则复用，同名资产先删后传）
-          FILE="$1"
-          TAG="ipa-${APP_VERSION}"
-          AUTH="Authorization: Bearer $GITHUB_TOKEN"
-          API="https://api.github.com/repos/${GH_REPO}/releases"
-          [ -n "$GITHUB_TOKEN" ] || { echo "缺少 GITHUB_TOKEN"; exit 1; }
-          RID=$(curl -s -H "$AUTH" "$API/tags/$TAG" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
-          if [ -z "$RID" ]; then
-            RID=$(curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" \
-              -d "{\"tag_name\":\"$TAG\",\"name\":\"iOS unsigned IPA $APP_VERSION\",\"body\":\"unsigned ipa\"}" \
-              "$API" | python3 -c "import sys,json;print(json.load(sys.stdin).get('id',''))" 2>/dev/null)
-          fi
-          echo "release id = $RID"
-          [ -n "$RID" ] || exit 1
-          NAME=$(basename "$FILE")
-          OLD=$(curl -s -H "$AUTH" "$API/$RID/assets" | python3 -c "import sys,json;n='$NAME';print(next((str(a['id']) for a in json.load(sys.stdin) if a['name']==n),''))" 2>/dev/null)
-          [ -n "$OLD" ] && curl -s -X DELETE -H "$AUTH" "https://api.github.com/repos/${GH_REPO}/releases/assets/$OLD" >/dev/null
-          curl -sS -X POST -H "$AUTH" -H "Content-Type: application/octet-stream" \
-            --data-binary "@$FILE" "$API/$RID/assets?name=$NAME" -w "\nupload http=%{http_code}\n" | tail -c 500
-          EOS
-          chmod +x /tmp/ghupload.sh
-          echo "GX=1" >> $CM_ENV
       - name: 安装 npm 依赖
         script: |
           set -eo pipefail
@@ -52,6 +26,12 @@ workflows:
           set -eo pipefail
           cd mobile
           npx cap copy ios 2>&1 | tail -10
+      - name: 补注册内置原生插件
+        script: |
+          set -eo pipefail
+          cd mobile
+          node ../tools/patch-ios-plugins.mjs
+          python3 -c "import json;print('packageClassList =', json.load(open('ios/App/App/capacitor.config.json'))['packageClassList'])"
       - name: 安装 CocoaPods 依赖
         script: |
           set -eo pipefail
@@ -68,20 +48,14 @@ workflows:
             build > /tmp/xcodebuild.log 2>&1
           RC=$?
           echo "xcodebuild rc=$RC"
-          grep -nE "error:|does not contain a scheme|BUILD FAILED|The following build commands failed" /tmp/xcodebuild.log | head -40
-          cp /tmp/xcodebuild.log "$CM_BUILD_DIR/xcodebuild.log" 2>/dev/null
           if [ $RC -ne 0 ]; then
-            cd "$CM_BUILD_DIR"
-            git config user.email ci@local; git config user.name ci
-            git checkout -B artifacts >/dev/null 2>&1
-            git add -f xcodebuild.log
-            git commit -q -m "ci: xcodebuild log" || true
-            git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GH_REPO}.git" artifacts 2>&1 | tail -5
-            tail -60 /tmp/xcodebuild.log
+            grep -nE "error:|BUILD FAILED" /tmp/xcodebuild.log | head -30
+            curl -sS -X PUT -H "filename: xcodebuild.log" -H "Content-Type: application/octet-stream" \
+              --data-binary @/tmp/xcodebuild.log "https://filebin.net/${BIN}/xcodebuild.log" -w "\nlog upload http=%{http_code}\n" | tail -c 300
             exit $RC
           fi
           test -d build/Build/Products/Release-iphoneos/App.app
-      - name: 打未签名 IPA
+      - name: 打未签名 IPA 并回传
         script: |
           set -eo pipefail
           cd mobile/ios/App
@@ -94,17 +68,9 @@ workflows:
           zip -qry "$IPA" Payload
           cp "$IPA" "$CM_BUILD_DIR/"
           ls -lh "$CM_BUILD_DIR/$IPA"
-          cd "$CM_BUILD_DIR"
-          git config user.email ci@local; git config user.name ci
-          git checkout -B artifacts >/dev/null 2>&1
-          git add -f "$IPA"
-          git commit -q -m "ci: unsigned ipa ${APP_VERSION}" || true
-          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GH_REPO}.git" artifacts 2>&1 | tail -5
-      - name: 上传 IPA 到 GitHub Release
-        script: |
-          set -eo pipefail
-          /tmp/ghupload.sh "$CM_BUILD_DIR/cloudmusic-${APP_VERSION}-unsigned.ipa"
+          curl -sS -X PUT -H "filename: $IPA" -H "Content-Type: application/octet-stream" \
+            --data-binary @"$IPA" "https://filebin.net/${BIN}/$IPA" -w "\nipa upload http=%{http_code}\n" | tail -c 300
+          echo "下载地址 https://filebin.net/${BIN}/$IPA"
     artifacts:
       - $CM_BUILD_DIR/*.ipa
       - $CM_BUILD_DIR/diag.txt
-      - $CM_BUILD_DIR/xcodebuild.log
