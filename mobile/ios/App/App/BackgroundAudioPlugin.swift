@@ -87,7 +87,7 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     /* ---------------- 插件方法 ---------------- */
 
     @objc public func setQueue(_ call: CAPPluginCall) {
-        queue = (call.getArray("songs") as? [[String: Any]]) ?? []
+        queue = parseSongs(call.getArray("songs"))
         repeatMode = call.getString("repeatMode") ?? "list"
         shuffle = call.getBool("shuffle") ?? false
         let start = call.getInt("index") ?? 0
@@ -164,9 +164,15 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
 
         let item = queue[i]
         guard let url = mediaURL(item) else {
-            notifyListeners("playbackError", data: ["message": "音频地址为空"])
+            let raw = rawURLString(item)
+            let msg = raw.isEmpty
+                ? "音频地址为空（第 \(index + 1) 首，歌曲 id=\(item["id"] ?? "-")）"
+                : "地址无法解析：" + String(raw.prefix(120))
+            print("[BackgroundAudio] " + msg)
+            notifyListeners("playbackError", data: ["message": msg])
             return
         }
+        print("[BackgroundAudio] 播放 " + url.absoluteString)
 
         teardownPlayer()
         let asset = AVURLAsset(url: url)
@@ -182,11 +188,70 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         emitState()
     }
 
+    /// 把 JS 传过来的数组逐个转成 [String: Any]，避免整体 as? 失败导致整队丢失
+    private func parseSongs(_ arr: [Any]?) -> [[String: Any]] {
+        guard let arr = arr else { return [] }
+        var out: [[String: Any]] = []
+        for el in arr {
+            if let d = el as? [String: Any] {
+                out.append(d)
+            } else if let d = el as? NSDictionary {
+                var m: [String: Any] = [:]
+                for (k, v) in d {
+                    if let key = k as? String { m[key] = v }
+                }
+                out.append(m)
+            }
+        }
+        return out
+    }
+
+    /// 取原始地址字符串：兼容 url / playUrl / src 三种键，并处理 NSNull
+    private func rawURLString(_ item: [String: Any]) -> String {
+        for key in ["url", "playUrl", "src"] {
+            if let s = item[key] as? String, !s.isEmpty { return s }
+            if let s = item[key] as? NSString, s.length > 0 { return s as String }
+        }
+        return ""
+    }
+
     private func mediaURL(_ item: [String: Any]) -> URL? {
-        guard let s = item["url"] as? String, !s.isEmpty else { return nil }
+        let s = rawURLString(item)
+        guard !s.isEmpty else { return nil }
         if s.hasPrefix("file://") { return URL(string: s) }
         if s.hasPrefix("/") { return URL(fileURLWithPath: s) }
-        return URL(string: s)
+        // iOS 上大量音源地址带中文和空格（如 “陆英豪 - 离别.mp3”），
+        // URL(string:) 对空格会直接返回 nil，必须自己按 RFC3986 编码（保留已有的 %XX，避免二次编码）
+        let encoded = encodeInvalidURLChars(s)
+        if let u = URL(string: encoded) { return u }
+        if let u = URL(string: s) { return u }
+        return nil
+    }
+
+    /// 只给不合法的字符做百分号编码，已存在的 %XX 原样保留
+    private func encodeInvalidURLChars(_ s: String) -> String {
+        let allowed = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=")
+        var out = ""
+        let chars = Array(s)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "%", i + 2 < chars.count, chars[i + 1].isHexDigit, chars[i + 2].isHexDigit {
+                out.append(ch)
+                out.append(chars[i + 1])
+                out.append(chars[i + 2])
+                i += 3
+                continue
+            }
+            if let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1, allowed.contains(scalar) {
+                out.append(ch)
+            } else {
+                out += String(ch).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? String(ch)
+            }
+            i += 1
+        }
+        return out
     }
 
     private func addObservers(for p: AVPlayer) {
@@ -195,8 +260,11 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         itemStatusObs = p.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard let self = self else { return }
             if item.status == .failed {
-                let why = item.error?.localizedDescription ?? "未知错误"
-                self.notifyListeners("playbackError", data: ["message": "原生播放失败：" + why])
+                let err = item.error as NSError?
+                let why = err?.localizedDescription ?? "未知错误"
+                let code = err.map { "\($0.domain)/\($0.code)" } ?? "-"
+                print("[BackgroundAudio] 播放失败 " + code + " " + why)
+                self.notifyListeners("playbackError", data: ["message": "播放失败 \(code)：\(why)"])
             }
         }
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
