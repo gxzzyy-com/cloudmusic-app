@@ -8,6 +8,13 @@ import UIKit
  * BackgroundAudio：iOS 侧用 AVPlayer 播放，音频会话设成 playback，
  * 配合 Info.plist 的 UIBackgroundModes=audio，锁屏/切后台都能继续放。
  * 同时把曲目信息写进"正在播放"，锁屏、耳机线控、车机都能控制。
+ *
+ * 播放策略（针对第三方网盘音源）：
+ *   1. 本地文件（离线下载 / 上次的缓冲文件）直接播；
+ *   2. 远端先直连流播；
+ *   3. 直连被拒（网盘常把跳转后的响应标成 application/octet-stream，
+ *      AVFoundation 认不出格式，报 AVFoundationErrorDomain/-11828 Cannot Open）
+ *      时，把整首下到本地缓存再播，之后每次都能秒开。
  */
 @objc(BackgroundAudioPlugin)
 public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
@@ -40,6 +47,12 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var artworkTask: URLSessionDataTask?
     private var itemStatusObs: NSKeyValueObservation?
     private var lastState: [String: Any] = ["isPlaying": false, "position": 0.0, "duration": 0.0, "index": 0]
+
+    /* 兜底播放用 */
+    private var currentRemote: URL?
+    private var currentId = 0
+    private var buffering = false
+    private var bufferTask: URLSessionDownloadTask?
 
     override public func load() {
         activateSession()
@@ -161,9 +174,22 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         var i = rawIndex % queue.count
         if i < 0 { i += queue.count }
         index = i
-
         let item = queue[i]
-        guard let url = mediaURL(item) else {
+        currentId = intValue(item["id"])
+        currentRemote = nil
+        buffering = false
+        bufferTask?.cancel()
+        bufferTask = nil
+
+        // 1) 本地文件（离线下载，或上次播放时缓冲下来的）直接播
+        if let local = localFileURL(item) {
+            print("[BackgroundAudio] 本地播放 " + local.lastPathComponent)
+            openPlayer(url: local, item: item, autoplay: autoplay)
+            return
+        }
+
+        // 2) 远端直连
+        guard let remote = mediaURL(item) else {
             let raw = rawURLString(item)
             let msg = raw.isEmpty
                 ? "音频地址为空（第 \(index + 1) 首，歌曲 id=\(item["id"] ?? "-")）"
@@ -172,20 +198,16 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
             notifyListeners("playbackError", data: ["message": msg])
             return
         }
-        print("[BackgroundAudio] 播放 " + url.absoluteString)
+        currentRemote = remote
+        print("[BackgroundAudio] 直连播放 " + remote.absoluteString)
+        openPlayer(url: remote, item: item, autoplay: true)
+    }
 
-        teardownPlayer()
-        let asset = AVURLAsset(url: url)
-        let playerItem = AVPlayerItem(asset: asset)
-        let newPlayer = AVPlayer(playerItem: playerItem)
-        newPlayer.automaticallyWaitsToMinimizeStalling = true
-        player = newPlayer
-        addObservers(for: newPlayer)
-
-        updateNowPlaying(item: item, elapsed: 0)
-        notifyListeners("trackChange", data: ["index": index, "auto": autoplay])
-        if autoplay { newPlayer.play() }
-        emitState()
+    private func intValue(_ v: Any?) -> Int {
+        if let i = v as? Int { return i }
+        if let n = v as? NSNumber { return n.intValue }
+        if let s = v as? String { return Int(s) ?? 0 }
+        return 0
     }
 
     /// 把 JS 传过来的数组逐个转成 [String: Any]，避免整体 as? 失败导致整队丢失
@@ -210,7 +232,6 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private func rawURLString(_ item: [String: Any]) -> String {
         for key in ["url", "playUrl", "src"] {
             if let s = item[key] as? String, !s.isEmpty { return s }
-            if let s = item[key] as? NSString, s.length > 0 { return s as String }
         }
         return ""
     }
@@ -220,12 +241,11 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         guard !s.isEmpty else { return nil }
         if s.hasPrefix("file://") { return URL(string: s) }
         if s.hasPrefix("/") { return URL(fileURLWithPath: s) }
-        // iOS 上大量音源地址带中文和空格（如 “陆英豪 - 离别.mp3”），
-        // URL(string:) 对空格会直接返回 nil，必须自己按 RFC3986 编码（保留已有的 %XX，避免二次编码）
+        // 音源地址常带中文和空格（如 “陆英豪 - 离别.mp3”），
+        // URL(string:) 遇到空格直接返回 nil，所以自己按 RFC3986 编码（保留已有 %XX，避免二次编码）
         let encoded = encodeInvalidURLChars(s)
         if let u = URL(string: encoded) { return u }
-        if let u = URL(string: s) { return u }
-        return nil
+        return URL(string: s)
     }
 
     /// 只给不合法的字符做百分号编码，已存在的 %XX 原样保留
@@ -254,17 +274,68 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         return out
     }
 
-    private func addObservers(for p: AVPlayer) {
-        // 监听播放项状态：AVPlayer 出错默认是静默的（不报错不播放），必须自己转成 playbackError
+    /* ---------------- 本地缓存 ---------------- */
+
+    private func cacheDir() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("bgcache", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private func cacheURL(id: Int, ext: String) -> URL {
+        return cacheDir().appendingPathComponent("bg-\(id).\(ext)")
+    }
+
+    private func extOf(_ s: String) -> String {
+        let path = s.components(separatedBy: "?").first ?? s
+        if let dot = path.lastIndex(of: ".") {
+            let e = String(path[path.index(after: dot)...]).lowercased()
+            if ["mp3", "m4a", "aac", "flac", "wav", "ogg"].contains(e) { return e }
+        }
+        return "mp3"
+    }
+
+    private func localFileURL(_ item: [String: Any]) -> URL? {
+        let s = rawURLString(item)
+        if s.hasPrefix("file://") { return URL(string: s) }
+        if s.hasPrefix("/") {
+            let u = URL(fileURLWithPath: s)
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+        }
+        if currentId > 0 {
+            let cached = cacheURL(id: currentId, ext: extOf(s))
+            if FileManager.default.fileExists(atPath: cached.path) { return cached }
+        }
+        return nil
+    }
+
+    /* ---------------- 播放器 ---------------- */
+
+    private func openPlayer(url: URL, item: [String: Any], autoplay: Bool) {
+        teardownPlayer()
+        let asset = AVURLAsset(url: url)
+        let playerItem = AVPlayerItem(asset: asset)
+        let newPlayer = AVPlayer(playerItem: playerItem)
+        newPlayer.automaticallyWaitsToMinimizeStalling = true
+        player = newPlayer
+        addObservers(for: newPlayer, item: item)
+
+        updateNowPlaying(item: item, elapsed: 0)
+        notifyListeners("trackChange", data: ["index": index, "auto": autoplay])
+        if autoplay { newPlayer.play() }
+        emitState()
+    }
+
+    private func addObservers(for p: AVPlayer, item: [String: Any]) {
+        // AVPlayer 出错默认是静默的（不报错、不播放），必须自己盯着 status
         itemStatusObs?.invalidate()
-        itemStatusObs = p.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
+        itemStatusObs = p.currentItem?.observe(\.status, options: [.new]) { [weak self] observed, _ in
             guard let self = self else { return }
-            if item.status == .failed {
-                let err = item.error as NSError?
-                let why = err?.localizedDescription ?? "未知错误"
-                let code = err.map { "\($0.domain)/\($0.code)" } ?? "-"
-                print("[BackgroundAudio] 播放失败 " + code + " " + why)
-                self.notifyListeners("playbackError", data: ["message": "播放失败 \(code)：\(why)"])
+            if observed.status == .failed {
+                self.handleItemFailure(item)
             }
         }
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -278,6 +349,58 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
         ) { [weak self] _ in
             self?.handleTrackEnd()
         }
+    }
+
+    /// 直连失败：先整首下到本地缓存再播（等同一首“临时离线”）
+    private func handleItemFailure(_ item: [String: Any]) {
+        let err = player?.currentItem?.error as NSError?
+        let why = err?.localizedDescription ?? "未知错误"
+        let code = err.map { "\($0.domain)/\($0.code)" } ?? "-"
+        print("[BackgroundAudio] 直连失败 \(code)：\(why)")
+
+        if let remote = currentRemote, !buffering {
+            downloadThenPlay(remote: remote, item: item, reason: code + "：" + why)
+            return
+        }
+        notifyListeners("playbackError", data: ["message": "播放失败 \(code)：\(why)"])
+    }
+
+    private func downloadThenPlay(remote: URL, item: [String: Any], reason: String) {
+        buffering = true
+        notifyListeners("buffering", data: ["index": index, "url": remote.absoluteString])
+        let dest = cacheURL(id: currentId, ext: extOf(remote.absoluteString))
+        let targetIndex = index
+        let targetId = currentId
+
+        var req = URLRequest(url: remote)
+        req.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+        bufferTask?.cancel()
+        bufferTask = URLSession.shared.downloadTask(with: req) { [weak self] tmp, _, error in
+            guard let self = self else { return }
+            var saved: URL? = nil
+            if let tmp = tmp, error == nil {
+                try? FileManager.default.removeItem(at: dest)
+                // downloadTask 的临时文件随时会被系统回收，必须立刻搬走
+                if (try? FileManager.default.moveItem(at: tmp, to: dest)) != nil { saved = dest }
+            }
+            let failMsg = error?.localizedDescription ?? "下载音源失败"
+            DispatchQueue.main.async {
+                guard self.index == targetIndex, self.currentId == targetId else { return }
+                self.buffering = false
+                if let file = saved {
+                    print("[BackgroundAudio] 缓冲完成，改本地播放 " + file.lastPathComponent)
+                    self.currentRemote = nil
+                    self.openPlayer(url: file, item: item, autoplay: true)
+                } else {
+                    self.notifyListeners("playbackError",
+                        data: ["message": "播放失败：" + failMsg + "（直连报 " + reason + "）"])
+                }
+            }
+        }
+        bufferTask?.resume()
     }
 
     private func teardownPlayer() {
