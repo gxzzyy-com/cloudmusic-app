@@ -38,6 +38,7 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     private var artwork: MPMediaItemArtwork?
     private var artworkURL: String?
     private var artworkTask: URLSessionDataTask?
+    private var itemStatusObs: NSKeyValueObservation?
     private var lastState: [String: Any] = ["isPlaying": false, "position": 0.0, "duration": 0.0, "index": 0]
 
     override public func load() {
@@ -189,6 +190,15 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func addObservers(for p: AVPlayer) {
+        // 监听播放项状态：AVPlayer 出错默认是静默的（不报错不播放），必须自己转成 playbackError
+        itemStatusObs?.invalidate()
+        itemStatusObs = p.currentItem?.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard let self = self else { return }
+            if item.status == .failed {
+                let why = item.error?.localizedDescription ?? "未知错误"
+                self.notifyListeners("playbackError", data: ["message": "原生播放失败：" + why])
+            }
+        }
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             self?.emitState()
@@ -203,6 +213,8 @@ public class BackgroundAudioPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func teardownPlayer() {
+        itemStatusObs?.invalidate()
+        itemStatusObs = nil
         if let obs = timeObserver, let p = player {
             p.removeTimeObserver(obs)
         }
